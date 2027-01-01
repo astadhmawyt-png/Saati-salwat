@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#080b12">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%95%8C%3C/text%3E%3C/svg%3E">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
 <title>ساعتي – تصميم الأستاذ معاوية عكوف</title>
 <style>
 :root{--bg:#080b12;--panel:#111824;--gold:#d9b45b;--text:#f4f0e6;--muted:#aab3c2;--cyan:#54d9e8;--red:#ff5b61;--line:#344052;--row:#0e1520}
@@ -1080,7 +1083,7 @@ body.light .row.is-next{border-color:#9a711d;background:#9a711d18}
   const $ = id => document.getElementById(id);
   const canvas = $('clock'), ctx = canvas.getContext('2d');
   const digital = $('digital'), dateEl = $('date'), themeBtn = $('themeBtn'), formatBtn = $('formatBtn');
-  let is24 = true;
+  let is24 = true; // restored from storage below
   const ar = n => String(n).replace(/\d/g, d => '٠١٢٣٤٥٦٧٨٩'[d]);
 
   /* ---------- storage (safe) ---------- */
@@ -1088,6 +1091,8 @@ body.light .row.is-next{border-color:#9a711d;background:#9a711d18}
     get(k, d){ try{ const v = localStorage.getItem('saati_'+k); return v===null ? d : JSON.parse(v); }catch(e){ return d; } },
     set(k, v){ try{ localStorage.setItem('saati_'+k, JSON.stringify(v)); }catch(e){} }
   };
+
+  is24 = store.get('is24', true);
 
   /* ---------- cities ---------- */
   const CITIES = [
@@ -1144,10 +1149,12 @@ body.light .row.is-next{border-color:#9a711d;background:#9a711d18}
       };
     }
     const off = tz - lng/15;
+    let ishaMin = method.ishaMin;
+    if(ishaMin){ try{ if(parseInt(new Intl.DateTimeFormat('en-u-ca-islamic-umalqura',{month:'numeric'}).format(date),10) === 9) ishaMin = 120; }catch(e){} }
     const out = {
       fajr: t.fajr+off, sunrise: t.sunrise+off, dhuhr: t.dhuhr+off + 1/60,
       asr: t.asr+off, maghrib: t.sunset+off,
-      isha: method.ishaMin ? t.sunset+off + method.ishaMin/60 : t.isha+off
+      isha: ishaMin ? t.sunset+off + ishaMin/60 : t.isha+off
     };
     return out;
   }
@@ -1198,7 +1205,7 @@ body.light .row.is-next{border-color:#9a711d;background:#9a711d18}
     for(const p of today){
       if(p.sun) continue;
       const diff = now - p.date, key = p.date.toISOString()+p.k;
-      if(diff >= 0 && diff < 60000 && firedKey !== key){
+      if(diff >= 0 && diff < 120000 && firedKey !== key){
         firedKey = key; store.set('fired', key);
         if(cfg.alert) triggerAdhan(p);
       }
@@ -1224,19 +1231,36 @@ body.light .row.is-next{border-color:#9a711d;background:#9a711d18}
     if(adhanURL){ adhanAudio = new Audio(adhanURL); adhanAudio.play().catch(()=>{ chime(); }); }
     else { chime(); let n=0; chimeTimer = setInterval(() => { if(++n>=3) clearInterval(chimeTimer); chime(); }, 3000); }
   }
-  function stopSound(){ if(adhanAudio){ adhanAudio.pause(); adhanAudio = null; } clearInterval(chimeTimer); }
+  function stopSound(){ if(adhanAudio){ adhanAudio.pause(); adhanAudio = null; } clearInterval(chimeTimer); clearTimeout(testTimer); $('testBtn').textContent = '▶ تجربة الصوت'; }
+  let testTimer = null;
+  function closeAdhan(){ stopSound(); $('overlay').classList.remove('show'); }
   function triggerAdhan(p){
     $('ovName').textContent = 'أذان ' + p.n;
     $('ovCity').textContent = 'حسب التوقيت المحلي لمدينة ' + loc().name;
     $('overlay').classList.add('show');
     playSound();
-    try{ if('Notification' in window && Notification.permission==='granted') new Notification('حان موعد أذان ' + p.n, {body: loc().name + ' - ' + fmt(p.date)}); }catch(e){}
+    if(adhanAudio) adhanAudio.onended = closeAdhan;
+    try{ if('Notification' in window && Notification.permission==='granted') { const title = 'حان موعد أذان ' + p.n, opt = {body: loc().name + ' - ' + fmt(p.date), icon: 'icon-192.png'}; if('serviceWorker' in navigator) navigator.serviceWorker.ready.then(reg => reg.showNotification(title, opt)).catch(()=>{}); else new Notification(title, opt); } }catch(e){}
   }
-  $('stopBtn').onclick = () => { stopSound(); $('overlay').classList.remove('show'); };
-  $('testBtn').onclick = () => { unlock(); playSound(); setTimeout(()=>{ if(adhanAudio) {} }, 0); };
+  $('stopBtn').onclick = closeAdhan;
+  document.addEventListener('keydown', e => { if(e.key === 'Escape') closeAdhan(); });
+  $('testBtn').onclick = () => {
+    if($('testBtn').textContent.startsWith('■')){ stopSound(); return; }
+    unlock(); playSound(); $('testBtn').textContent = '■ إيقاف التجربة';
+    if(adhanAudio) adhanAudio.onended = stopSound; else testTimer = setTimeout(stopSound, 12000);
+  };
   function paintAlert(){ $('alertBtn').classList.toggle('on', cfg.alert); $('alertBtn').textContent = cfg.alert ? '🔔 تنبيه الأذان مفعّل' : '🔕 تفعيل تنبيه الأذان'; }
+  let wake = null;
+  async function keepAwake(){
+    try{
+      if(cfg.alert && 'wakeLock' in navigator && document.visibilityState === 'visible'){ if(!wake || wake.released) wake = await navigator.wakeLock.request('screen'); }
+      else if(!cfg.alert && wake){ await wake.release(); wake = null; }
+    }catch(e){}
+  }
+  document.addEventListener('visibilitychange', keepAwake);
+  keepAwake();
   $('alertBtn').onclick = () => {
-    cfg.alert = !cfg.alert; save(); unlock(); paintAlert();
+    cfg.alert = !cfg.alert; save(); unlock(); paintAlert(); keepAwake();
     if(cfg.alert){ try{ if('Notification' in window && Notification.permission==='default') Notification.requestPermission(); }catch(e){} }
   };
   document.addEventListener('pointerdown', unlock, {once:true});
@@ -1262,7 +1286,7 @@ body.light .row.is-next{border-color:#9a711d;background:#9a711d18}
     setFile(f, f.name);
     idb('readwrite', s => s.put({blob:f, name:f.name}, 'adhan')).catch(()=>{});
   };
-  $('clearBtn').onclick = () => { setFile(null); idb('readwrite', s => s.delete('adhan')).catch(()=>{}); };
+  $('clearBtn').onclick = () => { $('file').value = ''; setFile(null); idb('readwrite', s => s.delete('adhan')).catch(()=>{}); };
 
   /* ---------- settings ---------- */
   $('city').innerHTML = CITIES.map((c,i) => `<option value="${i}">${c[0]}</option>`).join('') + '<option value="custom" hidden>موقعي الحالي</option>';
@@ -1348,7 +1372,7 @@ body.light .row.is-next{border-color:#9a711d;background:#9a711d18}
     }
     if(nextP){
       const acc = dark?'#54d9e8':'#087f91';
-      ctx.beginPath();ctx.roundRect(c-62,c+50,124,58,14);ctx.fillStyle=dark?'#0b121dee':'#f8fafcee';ctx.fill();
+      ctx.beginPath();if(ctx.roundRect)ctx.roundRect(c-62,c+50,124,58,14);else ctx.rect(c-62,c+50,124,58);ctx.fillStyle=dark?'#0b121dee':'#f8fafcee';ctx.fill();
       ctx.lineWidth=1.5;ctx.strokeStyle=acc+'66';ctx.stroke();
       ctx.font='17px Tahoma, Arial';ctx.fillStyle=dark?'#aab3c2':'#5c6877';
       ctx.fillText('الأذان القادم', c, c+67);
@@ -1375,14 +1399,18 @@ body.light .row.is-next{border-color:#9a711d;background:#9a711d18}
   }
   // keep prayer checks running even when the tab is in background (rAF pauses)
   setInterval(() => updatePrayers(new Date()), 1000);
-  themeBtn.addEventListener('click',()=>{
-    document.body.classList.toggle('light');
-    const light=document.body.classList.contains('light');
-    themeBtn.textContent=light?'🌙 الوضع الليلي':'☀️ الوضع النهاري';
-  });
-  formatBtn.addEventListener('click',()=>{is24=!is24;formatBtn.textContent=is24?'١٢ / ٢٤ ساعة':'٢٤ / ١٢ ساعة';});
+  function paintPrefs(){
+    const light = store.get('light', false);
+    document.body.classList.toggle('light', light);
+    themeBtn.textContent = light ? '🌙 الوضع الليلي' : '☀️ الوضع النهاري';
+    formatBtn.textContent = is24 ? '١٢ / ٢٤ ساعة' : '٢٤ / ١٢ ساعة';
+  }
+  themeBtn.addEventListener('click', () => { store.set('light', !document.body.classList.contains('light')); paintPrefs(); });
+  formatBtn.addEventListener('click', () => { is24 = !is24; store.set('is24', is24); paintPrefs(); });
+  paintPrefs();
   window.__saati = {computeTimes, METHODS, triggerAdhan:()=>triggerAdhan({n:'الظهر'})};
   tick();
+  if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
 })();
 </script>
 </body>
